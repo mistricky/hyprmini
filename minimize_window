@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+WORKSPACE="${1:-magic:YOUR_MAGIC_WS}"
+
+mapfile -t entries < <(
+  hyprctl clients -j \
+    | jq -r --arg ws "$WORKSPACE" '
+        map(select(.workspace.name == $ws))
+        | map([.address, .title, .class, (.initialClass // .class // "")] | @tsv)
+        | .[]?'
+)
+
+(( ${#entries[@]} )) || exit 0
+
+generate_row() {
+  local address="$1" title="$2" class="$3" icon_name="$4"
+  icon_name="${icon_name// /}"
+  icon_name="${icon_name,,}"
+  [[ -n "$icon_name" ]] || icon_name="application-x-executable"
+  printf '%s — %s' "$title" "$class"
+  printf '\0icon\x1f%s\n' "$icon_name"
+}
+
+menu_selection() {
+  for entry in "${entries[@]}"; do
+    IFS=$'\t' read -r address title class icon <<<"$entry"
+    generate_row "$address" "$title" "$class" "$icon"
+  done
+}
+
+selection=$(menu_selection | rofi -dmenu -show-icons -format i -p "$WORKSPACE")
+
+[[ -z "$selection" || "$selection" == "-1" ]] && exit 0
+[[ ! $selection =~ ^[0-9]+$ ]] && exit 0
+
+IFS=$'\t' read -r selected_address title class icon <<<"${entries[selection]}"
+[[ -z "$selected_address" ]] && exit 0
+
+target_workspace=$(hyprctl activeworkspace -j | jq -r '.name // empty')
+[[ -z "$target_workspace" ]] && exit 0
+
+hyprctl dispatch movetoworkspacesilent "${target_workspace},address:${selected_address}"
+hyprctl dispatch focuswindow "address:${selected_address}"
